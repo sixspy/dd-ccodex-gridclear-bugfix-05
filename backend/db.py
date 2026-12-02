@@ -154,6 +154,10 @@ CREATE TABLE IF NOT EXISTS settlement_entries(
   amount_yuan REAL NOT NULL,
   entry_kind TEXT NOT NULL,
   snapshot_id INTEGER,
+  voided INTEGER NOT NULL DEFAULT 0,
+  voided_at TEXT,
+  voided_by TEXT,
+  void_reason TEXT,
   created_at TEXT NOT NULL,
   created_by TEXT NOT NULL,
   FOREIGN KEY(period_id) REFERENCES delivery_periods(id),
@@ -205,6 +209,15 @@ CREATE TABLE IF NOT EXISTS row_locks(
   holder TEXT NOT NULL,
   acquired_at TEXT NOT NULL,
   ttl_seconds INTEGER NOT NULL DEFAULT 300
+);
+
+CREATE TABLE IF NOT EXISTS recalc_locks(
+  lock_key TEXT PRIMARY KEY,
+  period_id INTEGER NOT NULL,
+  holder TEXT NOT NULL,
+  acquired_at TEXT NOT NULL,
+  ttl_seconds INTEGER NOT NULL DEFAULT 60,
+  FOREIGN KEY(period_id) REFERENCES delivery_periods(id)
 );
 """
 
@@ -385,9 +398,24 @@ def seed_gate_rows(conn: sqlite3.Connection) -> None:
         )
 
 
+def _migrate_columns(conn: sqlite3.Connection) -> None:
+    """本地库前向迁移：补齐后加列（gridclear-bugfix-05 作废标记）。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(settlement_entries)")}
+    additions = {
+        "voided": "ALTER TABLE settlement_entries ADD COLUMN voided INTEGER NOT NULL DEFAULT 0",
+        "voided_at": "ALTER TABLE settlement_entries ADD COLUMN voided_at TEXT",
+        "voided_by": "ALTER TABLE settlement_entries ADD COLUMN voided_by TEXT",
+        "void_reason": "ALTER TABLE settlement_entries ADD COLUMN void_reason TEXT",
+    }
+    for name, ddl in additions.items():
+        if name not in cols:
+            conn.execute(ddl)
+
+
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate_columns(conn)
         seed_users(conn)
         seed_market(conn)
         seed_participants_and_units(conn)
@@ -445,3 +473,77 @@ def congestion_is_locked(conn: sqlite3.Connection, period_id: int) -> bool:
         "SELECT locked FROM congestion_locks WHERE period_id=?", (period_id,)
     ).fetchone()
     return bool(row and row["locked"] == 1)
+
+
+def recalc_lock_key(period_id: int) -> str:
+    """键「重算过滤卡位」：时段级重算互斥锁名。"""
+    return f"recalc:period:{period_id}"
+
+
+def acquire_recalc_lock(
+    conn: sqlite3.Connection, period_id: int, holder: str, ttl_seconds: int = 60
+) -> bool:
+    """抢重算过滤卡位（独立短事务，调用前连接须无未提交事务）。
+
+    卡位获取与重算正文刻意分两个事务：SQLite 仅单写者，独立短事务让并发
+    争抢在主键冲突上立即失败，而不是等库级写锁超时。TTL 仅用于崩溃回收。
+    重算正文仍保证「作废过滤 + formal 新行 + 审计」同一提交。
+    """
+    key = recalc_lock_key(period_id)
+    stale = conn.execute(
+        "DELETE FROM recalc_locks WHERE lock_key=? AND "
+        "julianday(?) - julianday(acquired_at) > ? / 86400.0",
+        (key, now_iso(), ttl_seconds),
+    )
+    if stale.rowcount:
+        write_audit(conn, holder, "重算卡位回收", key, {"stale_ttl": ttl_seconds})
+    try:
+        conn.execute(
+            """INSERT INTO recalc_locks(lock_key,period_id,holder,acquired_at,ttl_seconds)
+               VALUES (?,?,?,?,?)""",
+            (key, period_id, holder, now_iso(), ttl_seconds),
+        )
+    except sqlite3.IntegrityError:
+        return False
+    write_audit(conn, holder, "获取锁", key, {"scope": "recalc"})
+    return True
+
+
+def release_recalc_lock(
+    conn: sqlite3.Connection, period_id: int, holder: str | None = None
+) -> None:
+    """释放卡位；重算正文回滚路径用独立连接调用，避免吞掉回滚。"""
+    sql = "DELETE FROM recalc_locks WHERE lock_key=?"
+    params: list[Any] = [recalc_lock_key(period_id)]
+    if holder is not None:
+        sql += " AND holder=?"
+        params.append(holder)
+    conn.execute(sql, params)
+
+
+def effective_formal_settlements(
+    conn: sqlite3.Connection, period_id: int
+) -> list[sqlite3.Row]:
+    """有效正式结算键：entry_kind='formal' 且未作废。
+
+    gridclear-bugfix-05：重算写口的作废过滤口径，过滤条件直接进 SQL 提交，
+    不依赖页面勾选。
+    """
+    return conn.execute(
+        """SELECT * FROM settlement_entries
+           WHERE period_id=? AND entry_kind='formal' AND COALESCE(voided,0)=0
+           ORDER BY id""",
+        (period_id,),
+    ).fetchall()
+
+
+def voided_formal_settlements(
+    conn: sqlite3.Connection, period_id: int
+) -> list[sqlite3.Row]:
+    """已作废正式结算键：用于重算审计的排除清单。"""
+    return conn.execute(
+        """SELECT * FROM settlement_entries
+           WHERE period_id=? AND entry_kind='formal' AND voided=1
+           ORDER BY id""",
+        (period_id,),
+    ).fetchall()

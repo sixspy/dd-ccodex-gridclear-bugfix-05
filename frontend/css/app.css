@@ -594,3 +594,31 @@ select {
 .compact th {
   padding: 0.4rem 0.5rem;
 }
+/* gridclear-bugfix-05：作废过滤与重算卡位样式 */
+.pill.void {
+  background: rgba(255, 110, 110, 0.18);
+  color: #ff8a8a;
+  border: 1px solid rgba(255, 110, 110, 0.45);
+}
+.data-table tr.voided td {
+  opacity: 0.62;
+  text-decoration: line-through;
+}
+.recalc-card {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  align-items: center;
+  margin: 0.75rem 0 1rem;
+  padding: 0.7rem 1rem;
+  border: 1px solid rgba(72, 242, 181, 0.35);
+  border-radius: 10px;
+  background: rgba(72, 242, 181, 0.06);
+}
+.audit-detail {
+  display: block;
+  max-width: 560px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text-muted);
+}

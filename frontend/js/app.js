@@ -97,6 +97,8 @@ createApp({
     const ledger = ref([]);
     const congestionRows = ref([]);
     const imbalanceRows = ref([]);
+    const lockRows = ref([]);
+    const lastRecalc = ref(null);
     const marketDays = ref([]);
     const units = ref([]);
     const participantRows = ref([]);
@@ -159,16 +161,28 @@ createApp({
       ledger.value.filter((r) => !selectedPeriod.value || r.period_id === selectedPeriod.value)
     );
     const formalCount = computed(
-      () => filteredLedger.value.filter((r) => r.entry_kind === "formal").length
+      () => filteredLedger.value.filter((r) => r.entry_kind === "formal" && !r.voided).length
     );
     const draftCount = computed(
       () => filteredLedger.value.filter((r) => r.entry_kind === "draft").length
     );
     const totalEnergy = computed(() =>
       filteredLedger.value
-        .filter((r) => r.entry_kind === "formal")
+        .filter((r) => r.entry_kind === "formal" && !r.voided)
         .reduce((s, r) => s + Number(r.energy_mwh), 0)
         .toFixed(2)
+    );
+    const voidedCount = computed(
+      () => filteredLedger.value.filter((r) => r.voided === 1 || r.voided === true).length
+    );
+    const voidedEnergy = computed(() =>
+      filteredLedger.value
+        .filter((r) => r.voided === 1 || r.voided === true)
+        .reduce((s, r) => s + Number(r.energy_mwh), 0)
+        .toFixed(2)
+    );
+    const recalcLocks = computed(() =>
+      lockRows.value.filter((l) => String(l.lock_key).startsWith("recalc:period:"))
     );
 
     function flashOk(msg) {
@@ -224,6 +238,7 @@ createApp({
         loadParticipants(),
         loadAudits(),
         loadRuns(),
+        loadLocks(),
       ]);
     }
 
@@ -246,6 +261,9 @@ createApp({
     }
     async function loadImbalance() {
       imbalanceRows.value = (await api.imbalance()).items;
+    }
+    async function loadLocks() {
+      lockRows.value = (await api.get("/api/locks")).items;
     }
     async function loadCalendar() {
       marketDays.value = (await api.days()).items;
@@ -353,6 +371,25 @@ createApp({
         flashErr(e);
       }
     }
+    async function recalcImbalance() {
+      try {
+        const body = await api.recalcImbalance(selectedPeriod.value);
+        lastRecalc.value = body;
+        flashOk(`重算完成：有效基数 ${body.base_mwh} MWh，已排除作废键 ${body.voided_excluded_ids.length} 条`);
+        await Promise.all([loadImbalance(), loadLedger(), loadPeriodBoard(), loadAudits(), loadLocks()]);
+      } catch (e) {
+        flashErr(e);
+      }
+    }
+    async function voidEntry(entryId) {
+      try {
+        await api.voidSettlement(entryId, "前端作废结算键");
+        flashOk("结算键已作废，重算将自动过滤");
+        await Promise.all([loadLedger(), loadPeriodBoard(), loadAudits()]);
+      } catch (e) {
+        flashErr(e);
+      }
+    }
     async function tryScada() {
       stubErr.value = "";
       try {
@@ -399,6 +436,10 @@ createApp({
       formalCount,
       draftCount,
       totalEnergy,
+      voidedCount,
+      voidedEnergy,
+      recalcLocks,
+      lastRecalc,
       congestionRows,
       imbalanceRows,
       imbForm,
@@ -423,6 +464,8 @@ createApp({
       barWidth,
       lockRow,
       assessFormal,
+      recalcImbalance,
+      voidEntry,
       tryScada,
       tryCim,
     };

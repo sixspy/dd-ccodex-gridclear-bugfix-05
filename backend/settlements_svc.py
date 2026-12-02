@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from auth import AuthHeader, require_dispatcher
-from db import connect, now_iso, sealed_snapshot_for_period, write_audit
+from db import connect, now_iso, sealed_snapshot_for_period, write_audit, write_history
 
 router = APIRouter(tags=["settlements"])
 
@@ -25,6 +25,10 @@ class DraftIn(BaseModel):
 
 class PromoteIn(BaseModel):
     period_id: int
+
+
+class VoidIn(BaseModel):
+    reason: str = ""
 
 
 def _amount(energy: float, price: float) -> float:
@@ -174,3 +178,48 @@ def post_formal(body: FormalPostIn, authorization: AuthHeader):
         "formal_mwh_after": after["e"],
         "snapshot_id": sealed["id"],
     }
+
+
+@router.post("/api/settlements/{entry_id}/void")
+def void_settlement_entry(entry_id: int, body: VoidIn, authorization: AuthHeader):
+    """作废结算键：标记而非删除；后续考核重算必须将其过滤。"""
+    user = require_dispatcher(authorization)
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM settlement_entries WHERE id=?", (entry_id,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "结算流水不存在")
+        if row["entry_kind"] != "formal":
+            raise HTTPException(409, "仅正式结算可作废")
+        if row["voided"]:
+            raise HTTPException(409, "结算键已作废")
+        conn.execute(
+            """UPDATE settlement_entries
+               SET voided=1, voided_at=?, voided_by=?, void_reason=?
+               WHERE id=?""",
+            (now_iso(), user, body.reason, entry_id),
+        )
+        write_history(
+            conn,
+            "settlement_entries",
+            entry_id,
+            "voided",
+            0,
+            1,
+            user,
+        )
+        write_audit(
+            conn,
+            user,
+            "作废结算",
+            f"settlement:{entry_id}",
+            {
+                "period_id": row["period_id"],
+                "unit_code": row["unit_code"],
+                "energy_mwh": row["energy_mwh"],
+                "reason": body.reason,
+            },
+        )
+        conn.commit()
+    return {"id": entry_id, "voided": True, "void_reason": body.reason}

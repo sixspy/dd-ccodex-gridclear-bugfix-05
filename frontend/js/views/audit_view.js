@@ -7,6 +7,8 @@ export const auditView = `
       <strong>{{ a.actor }}</strong>
       <span>{{ a.action }}</span>
       <code>{{ a.target }}</code>
+      <code class="audit-detail" v-if="a.detail_json && a.detail_json !== '{}'">{{ a.detail_json }}</code>
     </li>
   </ul>
+  <p class="hint">「考核重算」留痕分字段记录过滤后基数 base、含作废总量 gross 与作废排除键，过滤缺失与累计虚高可分表核对。</p>
 </section>`;

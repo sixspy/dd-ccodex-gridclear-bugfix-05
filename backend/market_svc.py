@@ -146,10 +146,24 @@ def period_dashboard(period_id: int, authorization: AuthHeader):
                WHERE period_id=? AND entry_kind='formal'""",
             (period_id,),
         ).fetchone()["s"]
+        # gridclear-bugfix-05：有效基数与含作废的总量分口径，避免页面把作废键映成有效
+        effective_sum = conn.execute(
+            """SELECT COALESCE(SUM(energy_mwh),0) s FROM settlement_entries
+               WHERE period_id=? AND entry_kind='formal' AND COALESCE(voided,0)=0""",
+            (period_id,),
+        ).fetchone()["s"]
+        voided_sum = conn.execute(
+            """SELECT COALESCE(SUM(energy_mwh),0) s FROM settlement_entries
+               WHERE period_id=? AND entry_kind='formal' AND voided=1""",
+            (period_id,),
+        ).fetchone()["s"]
     return {
         "period": dict(per),
         "gate_state": gate["state"] if gate else "open",
         "congestion_locked": bool(lock and lock["locked"]),
         "latest_snapshot": dict(snap) if snap else None,
         "formal_settlement_mwh": formal_sum,
+        "gross_formal_mwh": round(float(formal_sum), 4),
+        "effective_settlement_mwh": round(float(effective_sum), 4),
+        "voided_mwh": round(float(voided_sum), 4),
     }

@@ -13,6 +13,7 @@ export const clearingBoardView = `
   <div class="kpi-grid" v-if="board">
     <motion-card v-for="k in boardKpis" :key="k.label" :label="k.label" :value="k.value"/>
   </div>
+  <p class="hint" v-if="board">考核重算有效基数 {{ board.effective_settlement_mwh }} MWh；含作废总量 {{ board.gross_formal_mwh }} MWh；作废 {{ board.voided_mwh }} MWh（作废键不进重算基数）。</p>
   <svg class="merit-svg" viewBox="0 0 480 200" v-if="meritPolyline">
     <polyline :points="meritPolyline" fill="none" stroke="#48f2b5" stroke-width="2"/>
   </svg>

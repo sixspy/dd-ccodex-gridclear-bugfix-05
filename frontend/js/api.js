@@ -49,6 +49,13 @@ export function createApi(tokenRef) {
     lockCongestion: (pid, remark) =>
       request(`/api/congestion/${pid}/lock`, { method: "POST", body: { remark } }),
     imbalance: () => request("/api/imbalance/list"),
+    recalcImbalance: (periodId) =>
+      request("/api/imbalance/recalc", { method: "POST", body: { period_id: periodId } }),
+    voidSettlement: (entryId, reason) =>
+      request(`/api/settlements/${entryId}/void`, {
+        method: "POST",
+        body: { reason: reason || "前端作废" },
+      }),
     audits: () => request("/api/audit/logs"),
     runs: () => request("/api/clearings/runs"),
   };
